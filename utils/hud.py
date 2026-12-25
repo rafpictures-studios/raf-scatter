@@ -1,4 +1,4 @@
-"""Viewport HUD for RAF Scatter manual painting."""
+"""Viewport HUD cards of RAF Scatter: the paint session and the path tools."""
 import math
 import os
 import time
@@ -13,6 +13,7 @@ from . import icons as icon_utils
 
 #----HUD CONSTANTS----
 _HUD_HINTS = (
+    ("Ctrl+LMB", "Shrink"),
     ("F", "Brush size"),
     ("R", "Distance Min"),
     ("Shift+F", "Brush strength"),
@@ -21,7 +22,7 @@ _HUD_HINTS = (
 _BRUSH_HINTS = {
     'LINE': ("F", "Shift+F", "Alt+Shift+W"),
     'DENSITY': ("F", "R", "Shift+F", "Alt+Shift+W"),
-    'GROW': ("F", "Shift+F", "Alt+Shift+W"),
+    'GROW': ("Ctrl+LMB", "F", "Shift+F", "Alt+Shift+W"),
     'DELETE': ("F", "Alt+Shift+W"),
     'SLIDE': ("F", "Shift+F", "Alt+Shift+W"),
 }
@@ -284,75 +285,70 @@ def _paint_session_active(scene):
     return curve_obj is not None and curve_obj.mode == 'SCULPT_CURVES'
 
 
-def _draw_paint_hud():
-    """Draw the painting HUD while a paint session is running."""
-    scene = bpy.context.scene
-    identifier = getattr(scene, "scatter_active_brush", None)
+def _paint_hud_content(scene, identifier=None):
+    """Return the paint session's (title, hints), or None outside a session."""
+    identifier = identifier or getattr(scene, "scatter_active_brush", None)
     if identifier is None or not _paint_session_active(scene):
-        return
-    brush_label = _BRUSH_LABELS.get(identifier, identifier.capitalize())
-    hints = [
-        (key, action)
-        for key, action in _HUD_HINTS
-        if key in _BRUSH_HINTS.get(identifier, ())
-    ]
-    logo = _get_logo()
-    logo_w = 0.0
-    logo_h = 0.0
-    logo_tex = None
-    if logo is not None:
-        logo_tex, tex_w, tex_h = logo
-        aspect = tex_w / tex_h
-        logo_h = _HUD_ICON_SIZE
-        logo_w = logo_h * aspect
-        if logo_w > _HUD_LOGO_MAX_WIDTH:
-            logo_w = _HUD_LOGO_MAX_WIDTH
-            logo_h = logo_w / aspect
+        return None
+    hints = [(key, action) for key, action in _HUD_HINTS if key in _BRUSH_HINTS.get(identifier, ())]
+    return _BRUSH_LABELS.get(identifier, identifier.capitalize()), hints
+
+
+def _draw_hud():
+    """Draw the HUD of the paint session."""
+    from . import brushes
+    tool = brushes.get_active_curves_tool_id(bpy.context)
+    content = _paint_hud_content(bpy.context.scene, brushes.BRUSH_BY_SCATTER_TOOL.get(tool))
+    if content is not None:
+        draw_card(*content)
+
+
+def _logo_size(logo):
+    """Return the logo's drawn (width, height): the icon height, capped to the max width."""
+    if logo is None:
+        return 0.0, 0.0
+    _texture, tex_w, tex_h = logo
+    aspect = tex_w / tex_h
+    logo_w, logo_h = _HUD_ICON_SIZE * aspect, _HUD_ICON_SIZE
+    if logo_w > _HUD_LOGO_MAX_WIDTH:
+        logo_w, logo_h = _HUD_LOGO_MAX_WIDTH, _HUD_LOGO_MAX_WIDTH / aspect
+    return logo_w, logo_h
+
+
+def _card_widths(title, hints, logo):
+    """Return the header and hint zone widths of a card."""
+    logo_w = _logo_size(logo)[0]
     logo_zone_w = logo_w + _HUD_HEADER_GAP if logo is not None else 0.0
     blf.size(_HUD_FONT_ID, _HUD_HINT_FONT_SIZE)
-    action_col_w = max(
-        (blf.dimensions(_HUD_FONT_ID, action)[0] for _key, action in hints),
-        default=0.0,
-    )
-    key_col_w = max(
-        (blf.dimensions(_HUD_FONT_ID, key)[0] for key, _action in hints),
-        default=0.0,
-    )
+    action_col_w = max((blf.dimensions(_HUD_FONT_ID, a)[0] for _k, a in hints), default=0.0)
+    key_col_w = max((blf.dimensions(_HUD_FONT_ID, k)[0] for k, _a in hints), default=0.0)
     blf.size(_HUD_FONT_ID, _HUD_FONT_SIZE)
-    name_w = blf.dimensions(_HUD_FONT_ID, brush_label)[0]
-    name_x_offset = _HUD_PAD + logo_zone_w
-    brush_zone_w = name_x_offset + name_w
-    hints_zone_w = _HUD_PAD + action_col_w + _HUD_KEY_GAP + key_col_w
-    content_w = max(brush_zone_w, hints_zone_w)
-    rows_height = (
-        _HUD_LINE_HEIGHT * (len(hints) - 1) + _HUD_LAST_ROW_HEIGHT
-        if hints else 0.0
-    )
-    box_w = content_w + _HUD_PAD
-    box_h = (
-        _HUD_PAD + _HUD_HEADER_HEIGHT + _HUD_DIVIDER_GAP + _HUD_DIVIDER_HEIGHT
-        + _HUD_HINT_TOP_GAP + rows_height + _HUD_PAD
-    )
-    x = _HUD_MARGIN_X
-    y = _HUD_BOTTOM_OFFSET
-    top = y + box_h
-    divider_w = content_w - _HUD_PAD
-    _draw_rounded_box(
-        x, y, box_w, box_h, _HUD_CORNER_RADIUS, _HUD_BG_COLOR,
-    )
+    header_w = _HUD_PAD + logo_zone_w + blf.dimensions(_HUD_FONT_ID, title)[0]
+    return header_w, _HUD_PAD + action_col_w + _HUD_KEY_GAP + key_col_w
+
+
+def _rows_height(hints):
+    return _HUD_LINE_HEIGHT * (len(hints) - 1) + _HUD_LAST_ROW_HEIGHT if hints else 0.0
+
+
+def _draw_card_header(x, top, title, logo):
+    """Draw the logo and the title on the card's first row."""
+    logo_w, logo_h = _logo_size(logo)
     header_cy = top - _HUD_PAD - _HUD_HEADER_HEIGHT * 0.5
-    if logo_tex is not None:
-        _draw_texture(
-            logo_tex, x + _HUD_PAD, header_cy - logo_h * 0.5, logo_w, logo_h, tag="logo",
-        )
+    if logo is not None:
+        _draw_texture(logo[0], x + _HUD_PAD, header_cy - logo_h * 0.5, logo_w, logo_h,
+                      tag="logo")
+    name_x = x + _HUD_PAD + (logo_w + _HUD_HEADER_GAP if logo is not None else 0.0)
     blf.size(_HUD_FONT_ID, _HUD_FONT_SIZE)
     blf.color(_HUD_FONT_ID, *_HUD_BRUSH_COLOR)
-    blf.position(_HUD_FONT_ID, x + name_x_offset, header_cy - _HUD_FONT_SIZE * 0.35, 0)
-    blf.draw(_HUD_FONT_ID, brush_label)
-    if not hints:
-        return
-    divider_y = top - _HUD_PAD - _HUD_HEADER_HEIGHT - _HUD_DIVIDER_GAP
-    _draw_box(x + _HUD_PAD, divider_y, divider_w, _HUD_DIVIDER_HEIGHT, _HUD_DIVIDER_COLOR)
+    blf.position(_HUD_FONT_ID, name_x, header_cy - _HUD_FONT_SIZE * 0.35, 0)
+    blf.draw(_HUD_FONT_ID, title)
+
+
+def _draw_card_hints(x, divider_y, content_w, hints):
+    """Draw the divider and one row per (key, action): action left, key right."""
+    _draw_box(x + _HUD_PAD, divider_y, content_w - _HUD_PAD, _HUD_DIVIDER_HEIGHT,
+              _HUD_DIVIDER_COLOR)
     blf.size(_HUD_FONT_ID, _HUD_HINT_FONT_SIZE)
     baseline = divider_y - _HUD_HINT_TOP_GAP
     for key, action in hints:
@@ -366,6 +362,24 @@ def _draw_paint_hud():
         baseline -= _HUD_LINE_HEIGHT
 
 
+def draw_card(brush_label, hints):
+    """Draw the HUD card bottom-left: logo and title, a divider, then (key, action) rows."""
+    logo = _get_logo()
+    content_w = max(_card_widths(brush_label, hints, logo))
+    box_w = content_w + _HUD_PAD
+    box_h = (
+        _HUD_PAD + _HUD_HEADER_HEIGHT + _HUD_DIVIDER_GAP + _HUD_DIVIDER_HEIGHT
+        + _HUD_HINT_TOP_GAP + _rows_height(hints) + _HUD_PAD
+    )
+    x = _HUD_MARGIN_X
+    top = _HUD_BOTTOM_OFFSET + box_h
+    _draw_rounded_box(x, _HUD_BOTTOM_OFFSET, box_w, box_h, _HUD_CORNER_RADIUS, _HUD_BG_COLOR)
+    _draw_card_header(x, top, brush_label, logo)
+    if hints:
+        divider_y = top - _HUD_PAD - _HUD_HEADER_HEIGHT - _HUD_DIVIDER_GAP
+        _draw_card_hints(x, divider_y, content_w, hints)
+
+
 #----HUD LIFECYCLE----
 def enable_paint_hud():
     """Install the viewport HUD draw handler and start logo prewarm."""
@@ -374,9 +388,7 @@ def enable_paint_hud():
         return
     _texture_draw_failed = False
     _logo_attempts = 0
-    _hud_handle = bpy.types.SpaceView3D.draw_handler_add(
-        _draw_paint_hud, (), "WINDOW", "POST_PIXEL",
-    )
+    _hud_handle = bpy.types.SpaceView3D.draw_handler_add(_draw_hud, (), "WINDOW", "POST_PIXEL")
     _start_prewarm()
 
 

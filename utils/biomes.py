@@ -15,6 +15,7 @@ from . import thumbnails
 BIOME_FORMAT = 1
 BIOME_KIND = "raf_scatter_biome"
 BIOME_EXTENSION = ".rafbiome"
+BIOME_SYSTEM_TYPES = ('MANUAL', 'PROCEDURAL')
 THUMBNAIL_EXTENSIONS = (".png", ".jpg", ".jpeg")
 PACK_BIOME_SUBDIR = "biomes"
 _BIOME_SUBDIR = "presets/raf_scatter/biomes"
@@ -179,7 +180,7 @@ def _validate_biome(data):
     if not isinstance(systems, list):
         raise ValueError("missing system list")
     for system in systems:
-        if not isinstance(system, dict) or system.get("system_type") not in ('MANUAL', 'PROCEDURAL'):
+        if not isinstance(system, dict) or system.get("system_type") not in BIOME_SYSTEM_TYPES:
             raise ValueError("invalid system entry")
         if not isinstance(system.get("points", {}), dict):
             raise ValueError("invalid distribution values")
@@ -298,13 +299,20 @@ def _to_json_value(value):
     return None
 
 
+def _input_sockets(node_group):
+    return [
+        item for item in node_group.interface.items_tree
+        if item.item_type == 'SOCKET' and item.in_out == 'INPUT'
+    ]
+
+
 def _serialize_sockets(modifier, skip):
-    """Return every input socket value by name, except the skipped names."""
+    """Collect the saved modifier inputs by name."""
     sockets = {}
     if modifier is None or modifier.node_group is None:
         return sockets
-    for item in modifier.node_group.interface.items_tree:
-        if item.item_type != 'SOCKET' or item.in_out != 'INPUT' or item.name in skip:
+    for item in _input_sockets(modifier.node_group):
+        if item.name in skip:
             continue
         value = _to_json_value(geonodes_utils.read_socket_value(modifier, item))
         if value is not None:
@@ -375,21 +383,19 @@ def _serialize_animation(system):
     return {"wind": {
         "sockets": _serialize_sockets(modifier, set()),
         "saved_rotation": list(system.wind_saved_rotation),
-        "saved_align": system.wind_saved_align,
     }}
 
 
 def _serialize_system(system, describe_asset):
     curve_obj = system.curve_obj
     effectors = [_serialize_effector(system, effector) for effector in system.effectors]
+    points = geonodes_utils.get_procedural_modifier(system)
     return {
         "system_type": system.system_type,
         "name": system.name,
         "hide_viewport": curve_obj.hide_viewport,
         "hide_render": curve_obj.hide_render,
-        "points": _serialize_sockets(
-            geonodes_utils.get_procedural_modifier(system), _POINTS_SKIP_SOCKETS,
-        ),
+        "points": _serialize_sockets(points, _POINTS_SKIP_SOCKETS),
         "instances": _serialize_instances(system, describe_asset),
         "effectors": [entry for entry in effectors if entry],
         "animation": _serialize_animation(system),
@@ -400,7 +406,8 @@ def serialize_ground(ground, name, describe_asset):
     """Return every scatter system of a ground as biome data, index 0 first."""
     systems = [
         _serialize_system(system, describe_asset)
-        for system in ground.scatter_systems if system.curve_obj is not None
+        for system in ground.scatter_systems
+        if system.curve_obj is not None and system.system_type in BIOME_SYSTEM_TYPES
     ]
     return {"format": BIOME_FORMAT, "kind": BIOME_KIND, "name": name, "systems": systems}
 
@@ -431,16 +438,17 @@ def _coerce_socket_value(current, value):
     return value
 
 
-def apply_sockets(modifier, sockets):
-    """Write stored socket values by name, skipping values of the wrong type."""
+def apply_sockets(modifier, sockets, after=None):
+    """Write stored socket values by name, skipping values of the wrong type; after limits the
+    lookup to the inputs past that one (the instances part of the procedural group)."""
     if modifier is None:
         return
     for socket_name, value in sockets.items():
         socket_name = _RENAMED_SOCKETS.get(socket_name, socket_name)
-        current = geonodes_utils.get_modifier_input_value(modifier, socket_name)
+        current = geonodes_utils.get_modifier_input_value(modifier, socket_name, after=after)
         value = _coerce_socket_value(current, value)
         if value is not None:
-            geonodes_utils.set_modifier_input_value(modifier, socket_name, value)
+            geonodes_utils.set_modifier_input_value(modifier, socket_name, value, after)
 
 
 def _collection_in_scene(scene, collection):

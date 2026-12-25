@@ -210,13 +210,12 @@ def _apply_instances(system, block, scene, pack_root, unresolved):
             system.manual_instances_collection = collection
         geonodes_utils.apply_manual_instances_assignment(system)
     else:
-        modifier = geonodes_utils.add_instances_modifier(system.curve_obj)
         system.instances_mode = mode
         if obj is not None:
             system.instances_object = obj
         if collection is not None:
             system.instances_collection = collection
-        geonodes_utils.apply_instances_assignment(system)
+        modifier = geonodes_utils.enable_procedural_instances(system)
     biomes_utils.apply_sockets(modifier, block.get("sockets", {}))
 
 
@@ -228,7 +227,9 @@ def _apply_animation(system, block):
     rotation = wind.get("saved_rotation")
     if isinstance(rotation, list) and len(rotation) == 3:
         system.wind_saved_rotation = rotation
-    system.wind_saved_align = bool(wind.get("saved_align", False))
+    if "saved_align" in wind:
+        instances = geonodes_utils.get_instances_modifier(system)
+        geonodes_utils.set_modifier_input_value(instances, "Align Surface", bool(wind["saved_align"]))
 
 
 def _apply_system(context, ground, entry, pack_root, skipped, unresolved):
@@ -459,6 +460,13 @@ class SCATTER_OT_save_biome(Operator):
             return {'CANCELLED'}
         message = f"Saved biome \"{safe_name}\" ({len(data['systems'])} system(s))"
         level = 'INFO'
+        left_out = sum(
+            1 for system in _get_active_ground(context).scatter_systems
+            if system.system_type not in biomes_utils.BIOME_SYSTEM_TYPES
+        )
+        if left_out:
+            message += f"; {left_out} path system(s) are not saved in biomes yet"
+            level = 'WARNING'
         if self.capture_preview:
             try:
                 biomes_utils.capture_thumbnail(context, safe_name)

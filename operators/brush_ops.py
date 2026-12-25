@@ -91,6 +91,14 @@ def _adjust_viewport_for_painting(space):
     space.overlay.show_sculpt_curves_cage = False
 
 
+def _hide_paint_tool_header(space):
+    """Hide the tool settings row while retaining the main viewport header."""
+    saved = _saved_viewport.setdefault(space.as_pointer(), {})
+    saved.setdefault('tool_header', space.show_region_tool_header)
+    if space.show_region_tool_header:
+        space.show_region_tool_header = False
+
+
 def _restore_viewport():
     """Give back the cage overlay the session hid."""
     spaces = list(_iter_view3d_spaces())
@@ -105,6 +113,8 @@ def _restore_viewport():
         cage = saved.pop('cage', None)
         if cage is not None:
             space.overlay.show_sculpt_curves_cage = cage
+        if 'tool_header' in saved:
+            space.show_region_tool_header = saved.pop('tool_header')
         if not saved:
             del _saved_viewport[key]
 
@@ -360,7 +370,11 @@ def _brush_sync_poll():
     any_session = False
     context_scene = bpy.context.scene
     if context_scene is not None:
-        brush_utils.sync_scatter_tool(context_scene, _paint_session_active(context_scene))
+        active = _paint_session_active(context_scene)
+        brush_utils.sync_scatter_tool(context_scene, active)
+        if active:
+            for space in _iter_view3d_spaces():
+                _hide_paint_tool_header(space)
     for scene in bpy.data.scenes:
         if _paint_session_active(scene):
             any_session = True
@@ -419,6 +433,7 @@ class SCATTER_OT_start_manual_paint(Operator):
         scene.scatter_paint_curve_obj = curve_obj
         _adjust_viewport_for_painting(space)
         bpy.ops.object.mode_set(mode='SCULPT_CURVES')
+        _hide_paint_tool_header(space)
         brush_utils.apply_active_brush(scene)
         brush_utils.activate_scatter_tool(scene.scatter_active_brush)
         brush_utils.select_all_curve_points(context)

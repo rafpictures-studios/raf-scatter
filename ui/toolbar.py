@@ -8,7 +8,7 @@ from ..utils import brushes as brush_utils
 from ..utils import icons as icon_utils
 
 
-_TOOLBAR_ORDER = ('LINE', 'DENSITY', 'GROW', 'DELETE', 'SLIDE')
+_TOOLBAR_ORDER = ('LINE', 'DENSITY', 'SLIDE', 'DELETE', 'GROW')
 _BRUSH_ITEMS_BY_ID = {item[0]: item for item in BRUSH_TYPE_ITEMS}
 _SHELF_CLASS_NAME = "VIEW3D_AST_brush_sculpt_curves"
 _FALLBACK_TOOL_ICON = "brush.generic"

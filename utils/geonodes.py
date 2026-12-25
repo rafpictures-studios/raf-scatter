@@ -1,4 +1,5 @@
 """Geometry Nodes helpers for the linked add-on node groups and socket access."""
+import json
 import os
 import random
 import re
@@ -12,13 +13,28 @@ from .bake import AO_ATTRIBUTE_NAME
 _NODE_GROUPS_BLEND = os.path.join(
     os.path.dirname(__file__), "..", "resources", "node_groups.blend",
 )
-PROCEDURAL_NODE_GROUP_NAME = "gn_proceduralScatter_points"
-INSTANCES_NODE_GROUP_NAME = "gn_proceduralScatter_instances"
+PROCEDURAL_POINTS_NODE_GROUP_NAME = "gn_proceduralScatter_points"
+PROCEDURAL_INSTANCES_NODE_GROUP_NAME = "gn_proceduralScatter_instances"
 MANUAL_POINTS_NODE_GROUP_NAME = "gn_manualScatter_points"
 MANUAL_INSTANCES_NODE_GROUP_NAME = "gn_manualScatter_instances"
+PATH_EVEN_NODE_GROUP_NAME = "gn_pathScatter_even"
+PATH_LEGACY_NODE_GROUP_NAME = "gn_pathScatter_stitching"
+PATH_RANDOM_NODE_GROUP_NAME = "gn_pathScatter_random"
+PATH_NODE_GROUPS = {'EVEN': PATH_EVEN_NODE_GROUP_NAME, 'RANDOM': PATH_RANDOM_NODE_GROUP_NAME}
+PATH_STITCH_TYPE_SOCKET = "Stitching Type"
+PATH_STITCH_TYPES = ("Straight", "Cross", "Double", "Feather")
+USE_INSTANCES_SOCKET = "Use Instances"
+PATH_SEED_SOCKET = "Randomize"
+TARGET_GROUND_SOCKET = "Target Ground"
+_PATH_STORED_SOCKETS = {
+    'NodeSocketFloat': None, 'NodeSocketInt': None, 'NodeSocketBool': None,
+    'NodeSocketVector': None, 'NodeSocketRotation': None, 'NodeSocketMenu': None,
+    'NodeSocketObject': "objects", 'NodeSocketCollection': "collections",
+    'NodeSocketMaterial': "materials",
+}
 WIND_NODE_GROUP_NAME = "gn_windAnimation"
 WIND_SOCKETS = ("Speed", "Power", "Scale", "Distortion", "Switch Direction")
-WIND_LOCKED_SOCKETS = {"Random Rotation", "Align Surface"}
+WIND_LOCKED_SOCKETS = {"Random Rotation"}
 SURFACE_DEFORM_NAME_PREFIX = "Surface Deform"
 EFFECTOR_NODE_GROUPS = {
     'MASK_BY_TEXTURE': "gn_effectorTexture",
@@ -181,7 +197,7 @@ def make_node_groups_local(show_inputs=False):
     if show_inputs:
         for node_group in bpy.data.node_groups:
             if node_group.library is None and node_group_base_name(node_group) in names:
-                _show_inputs_in_modifier(node_group)
+                _set_inputs_hidden(node_group, False)
     return count
 
 
@@ -202,12 +218,18 @@ def _replace_older_local_copies(local_before, known, names):
         node_group.name = base_name
 
 
-def _show_inputs_in_modifier(node_group):
-    for item in node_group.interface.items_tree:
-        if item.item_type != 'SOCKET' or item.in_out != 'INPUT':
-            continue
-        if hasattr(item, "hide_in_modifier"):
-            item.hide_in_modifier = False
+def _set_inputs_hidden(node_group, hidden):
+    """Set input visibility one socket at a time as Blender rebuilds the interface."""
+    interface = node_group.interface
+    protected = ({TARGET_GROUND_SOCKET}
+                 if node_group_base_name(node_group) == PROCEDURAL_POINTS_NODE_GROUP_NAME else set())
+    for _ in range(len(interface.items_tree)):
+        socket = next((item for item in interface.items_tree
+                       if item.item_type == 'SOCKET' and item.in_out == 'INPUT'
+                       and item.hide_in_modifier != (hidden or item.name in protected)), None)
+        if socket is None:
+            return
+        socket.hide_in_modifier = hidden or socket.name in protected
 
 
 #----MODIFIER STACK----
@@ -259,7 +281,9 @@ def _is_effector_modifier(modifier):
 
 def _effector_block_base(curve_obj):
     """Return the first stack slot effectors may occupy."""
-    for group_name in (PROCEDURAL_NODE_GROUP_NAME, MANUAL_POINTS_NODE_GROUP_NAME):
+    for group_name in (
+        PROCEDURAL_POINTS_NODE_GROUP_NAME, MANUAL_POINTS_NODE_GROUP_NAME, *PATH_NODE_GROUPS.values(),
+    ):
         points = find_modifier_by_node_group(curve_obj, group_name)
         if points is not None:
             return curve_obj.modifiers.find(points.name) + 1
@@ -279,13 +303,12 @@ def _effector_block_end(curve_obj):
 
 
 def _cap_before_instances(curve_obj, index):
-    """Cap an effector index so it stays above instances modifiers."""
-    capped = index
-    for group_name in (INSTANCES_NODE_GROUP_NAME, MANUAL_INSTANCES_NODE_GROUP_NAME):
-        instances = find_modifier_by_node_group(curve_obj, group_name)
+    """Keep masks above the first instances modifier."""
+    for name in (MANUAL_INSTANCES_NODE_GROUP_NAME, PROCEDURAL_INSTANCES_NODE_GROUP_NAME):
+        instances = find_modifier_by_node_group(curve_obj, name)
         if instances is not None:
-            capped = min(capped, curve_obj.modifiers.find(instances.name))
-    return capped
+            return min(index, curve_obj.modifiers.find(instances.name))
+    return index
 
 
 #----SOCKET ACCESS----
@@ -297,14 +320,15 @@ def _find_socket(node_tree, socket_name):
     return None
 
 
-def find_input_socket(node_tree, socket_name):
-    """Find an INPUT socket by name."""
+def find_input_socket(node_tree, socket_name, after=None):
+    """Find an INPUT socket by name; after only looks past the input of that name (two Seeds)."""
+    found_after = after is None
     for item in node_tree.interface.items_tree:
-        if (
-            item.item_type == 'SOCKET'
-            and item.in_out == 'INPUT'
-            and item.name == socket_name
-        ):
+        if item.item_type != 'SOCKET' or item.in_out != 'INPUT':
+            continue
+        if not found_after:
+            found_after = item.name == after
+        elif item.name == socket_name:
             return item
     return None
 
@@ -344,14 +368,14 @@ def get_procedural_modifier(system):
     """Procedural points modifier of a PROCEDURAL system."""
     if system is None or system.system_type != 'PROCEDURAL':
         return None
-    return find_modifier_by_node_group(system.curve_obj, PROCEDURAL_NODE_GROUP_NAME)
+    return find_modifier_by_node_group(system.curve_obj, PROCEDURAL_POINTS_NODE_GROUP_NAME)
 
 
 def get_instances_modifier(system):
-    """Instances modifier of a PROCEDURAL system."""
+    """Return the instances stage of a procedural system."""
     if system is None or system.system_type != 'PROCEDURAL':
         return None
-    return find_modifier_by_node_group(system.curve_obj, INSTANCES_NODE_GROUP_NAME)
+    return find_modifier_by_node_group(system.curve_obj, PROCEDURAL_INSTANCES_NODE_GROUP_NAME)
 
 
 def get_manual_points_modifier(system):
@@ -366,6 +390,30 @@ def get_manual_instances_modifier(system):
     if system is None or system.system_type != 'MANUAL':
         return None
     return find_modifier_by_node_group(system.curve_obj, MANUAL_INSTANCES_NODE_GROUP_NAME)
+
+
+def get_path_modifier(system):
+    """Even (stitching) or Random modifier of a PATH system."""
+    if system is None or system.system_type != 'PATH':
+        return None
+    for group_name in (*PATH_NODE_GROUPS.values(), PATH_LEGACY_NODE_GROUP_NAME):
+        modifier = find_modifier_by_node_group(system.curve_obj, group_name)
+        if modifier is not None:
+            return modifier
+    return None
+
+
+def get_path_mode(modifier):
+    """'EVEN' or 'RANDOM' from the node group of a path modifier, or None."""
+    if modifier is None or modifier.node_group is None:
+        return None
+    base_name = node_group_base_name(modifier.node_group)
+    if base_name == PATH_LEGACY_NODE_GROUP_NAME:
+        return 'EVEN'
+    for mode, group_name in PATH_NODE_GROUPS.items():
+        if group_name == base_name:
+            return mode
+    return None
 
 
 def get_effector_modifier(system, effector):
@@ -450,11 +498,11 @@ def _copy_input_structs(source, target):
 
 
 #----SOCKET ACCESS----
-def get_modifier_input_prop(modifier, socket_name):
+def get_modifier_input_prop(modifier, socket_name, after=None):
     """Return (owner, property path) to draw a socket with layout.prop, or None."""
     if modifier is None or modifier.node_group is None:
         return None
-    socket = find_input_socket(modifier.node_group, socket_name)
+    socket = find_input_socket(modifier.node_group, socket_name, after)
     if socket is None or not _has_input(modifier, socket):
         return None
     if USES_INPUT_STRUCTS:
@@ -463,11 +511,11 @@ def get_modifier_input_prop(modifier, socket_name):
     return modifier, f'["{socket.identifier}"]'
 
 
-def get_modifier_input_value(modifier, socket_name, fallback=None):
+def get_modifier_input_value(modifier, socket_name, fallback=None, after=None):
     """Read a socket value from the modifier, or fallback."""
     if modifier is None or modifier.node_group is None:
         return fallback
-    socket = find_input_socket(modifier.node_group, socket_name)
+    socket = find_input_socket(modifier.node_group, socket_name, after)
     if socket is None:
         return fallback
     return read_socket_value(modifier, socket, fallback)
@@ -498,11 +546,11 @@ def get_menu_socket_label(modifier, socket_name):
     return None
 
 
-def set_modifier_input_value(modifier, socket_name, value):
+def set_modifier_input_value(modifier, socket_name, value, after=None):
     """Write a socket value by name and heal stale modifier keys."""
     if modifier is None or modifier.node_group is None:
         return False
-    socket = find_input_socket(modifier.node_group, socket_name)
+    socket = find_input_socket(modifier.node_group, socket_name, after)
     if socket is None or not _write_socket_value(modifier, socket, value):
         return False
     modifier.id_data.update_tag()
@@ -536,17 +584,25 @@ def ensure_system_modifier_defaults(system):
         return
     ensure_modifier_socket_defaults(get_procedural_modifier(system))
     ensure_modifier_socket_defaults(get_manual_points_modifier(system))
+    path_modifier = get_path_modifier(system)
+    ensure_modifier_socket_defaults(path_modifier)
+    heal_path_modifier(system, path_modifier)
     ensure_modifier_socket_defaults(get_instances_modifier(system))
     ensure_modifier_socket_defaults(get_manual_instances_modifier(system))
     for effector in system.effectors:
         ensure_modifier_socket_defaults(get_effector_modifier(system, effector))
 
 
-def randomize_seed(modifier, socket_name="Seed"):
+def is_seed_socket(socket_name):
+    """True for the inputs drawn with a random seed button (Randomize is the path master seed)."""
+    return socket_name.endswith("Seed") or socket_name == PATH_SEED_SOCKET
+
+
+def randomize_seed(modifier, socket_name="Seed", after=None):
     """Write a random value inside the socket range; return False if the socket is missing."""
     if modifier is None or modifier.node_group is None:
         return False
-    socket = find_input_socket(modifier.node_group, socket_name)
+    socket = find_input_socket(modifier.node_group, socket_name, after)
     if socket is None:
         return False
     if socket.socket_type == 'NodeSocketInt':
@@ -558,7 +614,7 @@ def randomize_seed(modifier, socket_name="Seed"):
         low = max(socket.min_value, -_FLOAT_SEED_LIMIT)
         high = min(socket.max_value, _FLOAT_SEED_LIMIT)
         value = round(random.uniform(low, high), 2)
-    return set_modifier_input_value(modifier, socket_name, value)
+    return set_modifier_input_value(modifier, socket_name, value, after)
 
 
 #----EFFECTOR MODIFIERS----
@@ -700,11 +756,8 @@ def _remove_instances_modifier(curve_obj, group_name):
     return True
 
 
-def _apply_instances_assignment(system, group_name, mode, obj, collection):
+def _apply_instances_assignment(modifier, mode, obj, collection):
     """Write a cached instance assignment onto an instances modifier."""
-    if system is None or system.curve_obj is None:
-        return
-    modifier = find_modifier_by_node_group(system.curve_obj, group_name)
     if modifier is None:
         return
     set_modifier_input_value(modifier, "Instances", mode)
@@ -714,22 +767,21 @@ def _apply_instances_assignment(system, group_name, mode, obj, collection):
         set_modifier_input_value(modifier, "Collection", collection)
 
 
-def add_instances_modifier(curve_obj):
-    """Create the procedural instances modifier below the effector block."""
-    return _add_instances_modifier(curve_obj, INSTANCES_NODE_GROUP_NAME)
-
-
-def remove_instances_modifier(curve_obj):
-    """Remove the procedural instances modifier."""
-    return _remove_instances_modifier(curve_obj, INSTANCES_NODE_GROUP_NAME)
+def enable_procedural_instances(system):
+    """Add the procedural instances stage and apply its cached source."""
+    modifier = get_instances_modifier(system)
+    if modifier is None:
+        modifier = _add_instances_modifier(system.curve_obj, PROCEDURAL_INSTANCES_NODE_GROUP_NAME)
+    apply_instances_assignment(system)
+    return modifier
 
 
 def apply_instances_assignment(system):
-    """Write the cached procedural assignment onto its instances modifier."""
+    """Write the cached procedural assignment onto the procedural modifier."""
     if system is None:
         return
     _apply_instances_assignment(
-        system, INSTANCES_NODE_GROUP_NAME,
+        get_instances_modifier(system),
         system.instances_mode, system.instances_object, system.instances_collection,
     )
 
@@ -749,7 +801,7 @@ def apply_manual_instances_assignment(system):
     if system is None:
         return
     _apply_instances_assignment(
-        system, MANUAL_INSTANCES_NODE_GROUP_NAME,
+        get_manual_instances_modifier(system),
         system.manual_instances_mode,
         system.manual_instances_object,
         system.manual_instances_collection,
@@ -760,6 +812,11 @@ def apply_manual_instances_assignment(system):
 def get_system_instances_modifier(system):
     """The instances modifier of a system of either type."""
     if system is None:
+        return None
+    if system.system_type == 'PATH':
+        modifier = get_path_modifier(system)
+        if get_path_mode(modifier) == 'RANDOM' and get_modifier_input_value(modifier, USE_INSTANCES_SOCKET, False):
+            return modifier
         return None
     if system.system_type == 'MANUAL':
         return get_manual_instances_modifier(system)
@@ -773,37 +830,31 @@ def get_wind_modifier(system):
 
 
 def _keep_animation_last(curve_obj):
-    """Animation acts on the finished instances, so it sits right below the instances modifier
-    (Blender 5.2 keeps its own Hair Dynamics modifier at the very end)."""
+    """Keep wind after the scatter instances."""
     modifier = find_modifier_by_node_group(curve_obj, WIND_NODE_GROUP_NAME)
-    if modifier is None:
-        return
-    for group_name in (INSTANCES_NODE_GROUP_NAME, MANUAL_INSTANCES_NODE_GROUP_NAME):
-        instances = find_modifier_by_node_group(curve_obj, group_name)
-        if instances is not None:
-            target = curve_obj.modifiers.find(instances.name)
-            if curve_obj.modifiers.find(modifier.name) < target:
-                target -= 1
-            _move_modifier(curve_obj, modifier, target + 1)
-            return
-    _move_modifier(curve_obj, modifier, len(curve_obj.modifiers) - 1)
+    if modifier is not None:
+        _move_modifier(curve_obj, modifier, len(curve_obj.modifiers) - 1)
 
 
 def enable_wind(system):
-    """Add the wind modifier; Random Rotation and Align Surface are overridden and their values
-    kept on the system for disable_wind(). Return the modifier, or None without instances."""
+    """Add wind to the finished instances and keep their original random rotation."""
     instances = get_system_instances_modifier(system)
     if instances is None or get_wind_modifier(system) is not None:
         return None
-    system.wind_saved_rotation = tuple(
-        get_modifier_input_value(instances, "Random Rotation", (0.0, 0.0, 0.0))
-    )
-    system.wind_saved_align = bool(get_modifier_input_value(instances, "Align Surface", False))
-    set_modifier_input_value(instances, "Random Rotation", (0.0, 0.0, 0.0))
-    set_modifier_input_value(instances, "Align Surface", False)
+    node_group = _link_node_group(WIND_NODE_GROUP_NAME)
+    if system.system_type == 'PATH':
+        saved = {name: list(get_modifier_input_value(instances, name, (0.0, 0.0, 0.0)))
+                 for name in ("Rotate Min", "Rotate Max")}
+        system.wind_saved_path_rotation = json.dumps(saved)
+        for name in saved:
+            set_modifier_input_value(instances, name, (0.0, 0.0, 0.0))
+    else:
+        system.wind_saved_rotation = tuple(
+            get_modifier_input_value(instances, "Random Rotation", (0.0, 0.0, 0.0)))
+        set_modifier_input_value(instances, "Random Rotation", (0.0, 0.0, 0.0))
     curve_obj = system.curve_obj
     modifier = curve_obj.modifiers.new(name=WIND_NODE_GROUP_NAME, type='NODES')
-    modifier.node_group = _link_node_group(WIND_NODE_GROUP_NAME)
+    modifier.node_group = node_group
     ensure_modifier_socket_defaults(modifier)
     reset_wind(modifier)
     _keep_animation_last(curve_obj)
@@ -841,24 +892,255 @@ def disable_wind(system):
         return False
     system.curve_obj.modifiers.remove(modifier)
     instances = get_system_instances_modifier(system)
-    set_modifier_input_value(instances, "Random Rotation", tuple(system.wind_saved_rotation))
-    set_modifier_input_value(instances, "Align Surface", system.wind_saved_align)
+    if system.system_type == 'PATH':
+        saved = json.loads(system.wind_saved_path_rotation or "{}")
+        for name, value in saved.items():
+            set_modifier_input_value(instances, name, value)
+        system.wind_saved_path_rotation = "{}"
+    else:
+        set_modifier_input_value(instances, "Random Rotation", tuple(system.wind_saved_rotation))
     return True
 
 
+#----PATH SYSTEMS----
+def hide_path_inputs(node_group):
+    """Hide the inputs of a linked path group in the modifier panel (reset on every file load)."""
+    if node_group is None or node_group.library is None:
+        return
+    _set_inputs_hidden(node_group, True)
+
+
+def heal_path_modifier(system, modifier):
+    """Hide path inputs and keep the target ground connected."""
+    if modifier is None or modifier.node_group is None:
+        return
+    if node_group_base_name(modifier.node_group) == PATH_LEGACY_NODE_GROUP_NAME:
+        values = _read_path_values(modifier)
+        modifier.node_group = _link_node_group(PATH_EVEN_NODE_GROUP_NAME)
+        ensure_modifier_socket_defaults(modifier)
+        _write_path_values(modifier, values)
+    hide_path_inputs(modifier.node_group)
+    curve = system.curve_obj
+    display_key = "raf_path_previous_display"
+    if get_path_mode(modifier) == 'RANDOM' and not get_modifier_input_value(
+        modifier, USE_INSTANCES_SOCKET, False,
+    ):
+        if display_key not in curve:
+            curve[display_key] = curve.display_type
+        if curve.display_type != 'WIRE':
+            curve.display_type = 'WIRE'
+    elif display_key in curve:
+        curve.display_type = curve[display_key]
+        del curve[display_key]
+    target = system.target_ground
+    socket = find_input_socket(modifier.node_group, TARGET_GROUND_SOCKET)
+    if target is not None and socket is not None and read_socket_value(modifier, socket) != target:
+        _write_socket_value(modifier, socket, target)
+        modifier.id_data.update_tag()
+
+
+def _path_input_sockets(node_group):
+    return [
+        item for item in node_group.interface.items_tree
+        if item.item_type == 'SOCKET' and item.in_out == 'INPUT'
+        and item.name != TARGET_GROUND_SOCKET and item.socket_type in _PATH_STORED_SOCKETS
+    ]
+
+
+def _read_path_values(modifier):
+    """Return {socket name: JSON value} of a path modifier; ID values are stored by name."""
+    values = {}
+    for socket in _path_input_sockets(modifier.node_group):
+        value = read_socket_value(modifier, socket)
+        if _PATH_STORED_SOCKETS[socket.socket_type] is not None:
+            value = None if value is None else value.name
+        elif hasattr(value, "__len__") and not isinstance(value, str):
+            value = [float(component) for component in value]
+        values[socket.name] = value
+    return values
+
+
+def _write_path_values(modifier, values):
+    for socket in _path_input_sockets(modifier.node_group):
+        if socket.name not in values:
+            continue
+        value = values[socket.name]
+        collection = _PATH_STORED_SOCKETS[socket.socket_type]
+        if collection is not None:
+            value = getattr(bpy.data, collection).get(value) if value else None
+            if value is None:
+                continue
+        _write_socket_value(modifier, socket, value)
+
+
+def _load_path_values(system):
+    try:
+        values = json.loads(system.path_saved_values or "{}")
+    except ValueError:
+        return {}
+    return values if isinstance(values, dict) else {}
+
+
+def _new_path_modifier(system, mode, index):
+    """Add a path modifier of a mode at the node group defaults, at a stack index."""
+    curve_obj = system.curve_obj
+    node_group = _link_node_group(PATH_NODE_GROUPS[mode])
+    hide_path_inputs(node_group)
+    modifier = curve_obj.modifiers.new(name=node_group.name, type='NODES')
+    modifier.node_group = node_group
+    _move_modifier(curve_obj, modifier, index)
+    ensure_modifier_socket_defaults(modifier)
+    return modifier
+
+
+def set_path_mode(system, mode):
+    """Swap Even and Random; each mode keeps its own values (a new modifier, never a group swap)."""
+    curve_obj = system.curve_obj
+    old = get_path_modifier(system)
+    old_mode = get_path_mode(old)
+    if old_mode == mode:
+        return old
+    disable_wind(system)
+    saved = _load_path_values(system)
+    index = 0
+    if old is not None:
+        if old_mode is not None:
+            saved[old_mode] = _read_path_values(old)
+        index = curve_obj.modifiers.find(old.name)
+        curve_obj.modifiers.remove(old)
+    system.path_saved_values = json.dumps(saved)
+    modifier = _new_path_modifier(system, mode, index)
+    _write_path_values(modifier, saved.get(mode, {}))
+    heal_path_modifier(system, modifier)
+    return modifier
+
+
+def reset_path_settings(system):
+    """Put the current path mode back to the node group defaults."""
+    old = get_path_modifier(system)
+    mode = get_path_mode(old)
+    if mode is None:
+        return None
+    disable_wind(system)
+    curve_obj = system.curve_obj
+    index = curve_obj.modifiers.find(old.name)
+    curve_obj.modifiers.remove(old)
+    saved = _load_path_values(system)
+    saved.pop(mode, None)
+    system.path_saved_values = json.dumps(saved)
+    modifier = _new_path_modifier(system, mode, index)
+    heal_path_modifier(system, modifier)
+    return modifier
+
+
+def toggle_path_instances(system):
+    """Toggle instances on a Random path."""
+    modifier = get_path_modifier(system)
+    if get_path_mode(modifier) != 'RANDOM':
+        return False
+    value = bool(get_modifier_input_value(modifier, USE_INSTANCES_SOCKET, False))
+    if value:
+        disable_wind(system)
+    if not set_modifier_input_value(modifier, USE_INSTANCES_SOCKET, not value):
+        return False
+    heal_path_modifier(system, modifier)
+    return True
+
+
+def set_stitch_type(system, stitch_name):
+    """Set the Stitching Type of an Even path; the other values are shared by every type."""
+    modifier = get_path_modifier(system)
+    items = get_menu_socket_items(modifier, PATH_STITCH_TYPE_SOCKET)
+    if stitch_name not in items:
+        return False
+    return set_modifier_input_value(modifier, PATH_STITCH_TYPE_SOCKET, items[stitch_name])
+
+
 #----SYSTEM SETUP----
+def _legacy_input(modifier, number):
+    """Read a stored input even when the combined group is missing."""
+    key = f"Socket_{number}"
+    if USES_INPUT_STRUCTS:
+        struct = getattr(modifier.properties.inputs, key, None)
+        if struct is not None and hasattr(struct, "value"):
+            if number == 11:
+                return _menu_enum_items(struct)[struct.value].value
+            return struct.value
+    return modifier.get(key)
+
+
+def split_legacy_procedural(system):
+    """Move the combined procedural modifier's saved inputs onto separate stages."""
+    if system.system_type != 'PROCEDURAL' or system.curve_obj is None:
+        return
+    curve = system.curve_obj
+    old = find_modifier_by_node_group(curve, "gn_proceduralScatter")
+    if old is None or curve.library is not None:
+        return
+    point_inputs = ((2, "Target Ground"), (6, "Distance Min"), (4, "Density"), (5, "Seed"))
+    instance_inputs = (
+        (11, "Instances"), (12, "Object"), (13, "Collection"), (14, "Align Surface"),
+        (15, "Scale Min"), (16, "Scale Max"), (17, "Random Rotation"), (18, "Translation"),
+        (19, "Seed"), (20, "Edge Falloff"), (21, "Falloff"), (22, "Local Space"),
+    )
+    enabled = _legacy_input(old, 10)
+    if enabled is None and old.node_group.is_missing:
+        return
+    groups = [PROCEDURAL_POINTS_NODE_GROUP_NAME]
+    if enabled:
+        groups.append(PROCEDURAL_INSTANCES_NODE_GROUP_NAME)
+    linked = _link_node_groups(groups)
+    created = []
+    try:
+        for name, inputs in zip(groups, (point_inputs, instance_inputs)):
+            mod = curve.modifiers.new(name, 'NODES')
+            created.append(mod)
+            mod.node_group = linked[name]
+            ensure_modifier_socket_defaults(mod)
+            mod.show_viewport, mod.show_render = old.show_viewport, old.show_render
+            for number, socket_name in inputs:
+                value = _legacy_input(old, number)
+                if number == 2 and value is None:
+                    value = system.target_ground
+                if number == 14 and get_wind_modifier(system) and "wind_saved_align" in system:
+                    value = bool(system["wind_saved_align"])
+                if value is not None:
+                    socket = find_input_socket(mod.node_group, socket_name)
+                    if socket.socket_type == 'NodeSocketBool':
+                        value = bool(value)
+                    if not _write_socket_value(mod, socket, value):
+                        raise ValueError(f"Could not restore {socket_name} on {name}")
+            index = curve.modifiers.find(old.name) if name == groups[0] else _effector_block_end(curve)
+            _move_modifier(curve, mod, index)
+    except Exception:
+        for mod in reversed(created):
+            curve.modifiers.remove(mod)
+        raise
+    curve.modifiers.remove(old)
+    _keep_animation_last(curve)
+
+
 def setup_system_modifier_stack(curve_obj, system_type, target_ground):
     """Create the points-stage modifier for a system and wire its target."""
     _deduplicate_surface_deform(curve_obj)
+    if system_type == 'PATH':
+        node_group = _link_node_group(PATH_RANDOM_NODE_GROUP_NAME)
+        hide_path_inputs(node_group)
+        modifier = curve_obj.modifiers.new(name=node_group.name, type='NODES')
+        modifier.node_group = node_group
+        ensure_modifier_socket_defaults(modifier)
+        socket = find_input_socket(node_group, TARGET_GROUND_SOCKET)
+        if socket is not None:
+            _write_socket_value(modifier, socket, target_ground)
+        return modifier
     if system_type == 'MANUAL':
         node_group = _link_node_group(MANUAL_POINTS_NODE_GROUP_NAME)
         modifier = curve_obj.modifiers.new(name=MANUAL_POINTS_NODE_GROUP_NAME, type='NODES')
         modifier.node_group = node_group
         ensure_modifier_socket_defaults(modifier)
         return modifier
-    node_groups = _link_node_groups([PROCEDURAL_NODE_GROUP_NAME, INSTANCES_NODE_GROUP_NAME])
-    node_group = node_groups[PROCEDURAL_NODE_GROUP_NAME]
-    modifier = curve_obj.modifiers.new(name=PROCEDURAL_NODE_GROUP_NAME, type='NODES')
+    node_group = _link_node_group(PROCEDURAL_POINTS_NODE_GROUP_NAME)
+    modifier = curve_obj.modifiers.new(name=PROCEDURAL_POINTS_NODE_GROUP_NAME, type='NODES')
     modifier.node_group = node_group
     ensure_modifier_socket_defaults(modifier)
     target_socket = _find_socket(node_group, "Target Ground")

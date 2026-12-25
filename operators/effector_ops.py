@@ -104,6 +104,9 @@ class SCATTER_OT_add_effector(Operator):
         if self.effector_type not in geonodes_utils.EFFECTOR_NODE_GROUPS:
             self.report({'ERROR'}, f"Mask type has no node group: {self.effector_type}")
             return {'CANCELLED'}
+        if system.system_type == 'PATH':
+            self.report({'WARNING'}, "Path systems have no masks yet")
+            return {'CANCELLED'}
         if system.system_type == 'MANUAL' and self.effector_type in PROCEDURAL_ONLY_EFFECTORS:
             self.report({'WARNING'}, "This mask is only available for procedural systems")
             return {'CANCELLED'}

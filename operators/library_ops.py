@@ -82,6 +82,20 @@ def _apply_as_instance(obj, coll, as_collection):
     system = _get_active_system()
     if system is None:
         return
+    if system.system_type == 'PATH':
+        modifier = geonodes_utils.get_path_modifier(system)
+        source = "Collection" if as_collection else "Object"
+        if geonodes_utils.get_path_mode(modifier) != 'RANDOM':
+            raise ValueError("Select a Random path to assign an instance")
+        choices = geonodes_utils.get_menu_socket_items(modifier, "Menu")
+        if source not in choices:
+            raise ValueError(f"Path source '{source}' is unavailable")
+        for name, value in ((source, coll if as_collection else obj), ("Menu", choices[source]),
+                            (geonodes_utils.USE_INSTANCES_SOCKET, True)):
+            if not geonodes_utils.set_modifier_input_value(modifier, name, value):
+                raise ValueError(f"Could not set the path input '{name}'")
+        geonodes_utils.heal_path_modifier(system, modifier)
+        return
     mode = 1 if as_collection else 0
     if system.system_type == 'MANUAL':
         system.manual_instances_mode = mode
@@ -548,10 +562,14 @@ class SCATTER_OT_import_selected(Operator):
         params = context.space_data.params
         link = (params.import_method == 'LINK')
 
-        if len(selected) == 1:
-            result = self._import_single(context, selected[0], link)
-        else:
-            result = self._import_multiple(context, selected, link)
+        try:
+            if len(selected) == 1:
+                result = self._import_single(context, selected[0], link)
+            else:
+                result = self._import_multiple(context, selected, link)
+        except ValueError as error:
+            self.report({'WARNING'}, str(error))
+            return {'CANCELLED'}
 
         if result == {'FINISHED'}:
             _close_asset_browser()

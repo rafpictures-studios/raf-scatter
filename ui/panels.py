@@ -1,20 +1,41 @@
 """Main N-panel for RAF Scatter."""
 from bpy.types import Panel
 
+from .. import bl_info
 from ..properties import ground_label
 from ..utils import bake as bake_utils
 from ..utils import geonodes as geonodes_utils
 from ..utils import icons as icon_utils
+from ..utils import pen as pen_utils
+
+_ROTATED_STITCHES = {"Cross", "Double", "Feather"}
+_OFFSET_STITCHES = {"Double", "Feather"}
+_PATH_TOOL_LABELS = {'PEN': "Pen", 'DRAW': "Draw", 'TWEAK': "Tweak"}
 
 
 #----SOCKET ROWS----
-def _draw_socket_row(col, modifier, socket_name, prop_ref):
-    """Draw a socket field; Seed sockets get an icon-only random seed button."""
-    if socket_name != "Seed":
-        col.prop(*prop_ref, text=socket_name)
+def _draw_even_choices(layout, modifier, socket, choices):
+    """Draw a horizontal strip of icon buttons for an Even menu input."""
+    selected = geonodes_utils.get_menu_socket_label(modifier, socket)
+    row = layout.row(align=True)
+    row.scale_y = 1.3
+    for value, label, icon in choices:
+        op = row.operator(
+            "scatter.set_path_element_option", text=label,
+            icon_value=icon_utils.get_menu_icon_id(icon) or 0, depress=selected == value,
+        )
+        op.socket = socket
+        op.value = value
+
+
+def _draw_socket_row(col, modifier, socket_name, prop_ref, text=None):
+    """Draw a socket field; seed sockets get an icon-only random seed button."""
+    label = socket_name if text is None else text
+    if not geonodes_utils.is_seed_socket(socket_name):
+        col.prop(*prop_ref, text=label)
         return
     row = col.row(align=True)
-    row.prop(*prop_ref, text=socket_name)
+    row.prop(*prop_ref, text=label)
     seed_icon = icon_utils.get_menu_icon_id("seed")
     if seed_icon:
         op = row.operator("scatter.randomize_seed", text="", icon_value=seed_icon)
@@ -38,6 +59,7 @@ class SCATTER_PT_main(Panel):
             self.layout.label(icon_value=logo_icon)
 
     def draw_header_preset(self, context):
+        self.layout.label(text="v." + ".".join(str(part) for part in bl_info["version"]))
         self.layout.operator(
             "scatter.make_node_groups_local", text="", icon='LIBRARY_DATA_DIRECT', emboss=False,
         )
@@ -65,6 +87,18 @@ class SCATTER_PT_main(Panel):
             return
         system = ground.scatter_systems[sys_idx]
         layout.separator(factor=0.4)
+        if system.system_type == 'PATH':
+            header, panel = layout.panel("SCATTER_path_panel", default_closed=False)
+            header.label(text="Path Mode", icon='CURVE_BEZCURVE')
+            if panel:
+                self.draw_path_controls(panel, context, system)
+            if geonodes_utils.get_path_mode(geonodes_utils.get_path_modifier(system)) == 'RANDOM':
+                layout.separator(factor=0.4)
+                header, panel = layout.panel("SCATTER_animation_panel", default_closed=True)
+                header.label(text="Animation", icon='FORCE_TURBULENCE')
+                if panel:
+                    self.draw_animation(panel, system)
+            return
         if system.system_type == 'MANUAL':
             header, panel = layout.panel("SCATTER_manual_panel", default_closed=False)
             header.label(text="Paint Mode", icon='BRUSHES_ALL')
@@ -200,6 +234,141 @@ class SCATTER_PT_main(Panel):
                     continue
                 col2.prop(*prop_ref, text=socket_name)
 
+    def draw_path_controls(self, layout, context, system):
+        running = pen_utils.get_running_tool()
+        self._draw_segment_label(layout, "Path Tools")
+        row = layout.row()
+        row.scale_y = 1.8
+        if running is None:
+            text = "Edit Path" if system.paths else "Create Path"
+            path_icon = icon_utils.get_menu_icon_id("path")
+            if path_icon:
+                row.operator("scatter.edit_paths", text=text, icon_value=path_icon)
+            else:
+                row.operator("scatter.edit_paths", text=text, icon='CURVE_BEZCURVE')
+        else:
+            row.alert = True
+            row.operator("scatter.exit_path_tool", text=f"Exit {_PATH_TOOL_LABELS[running]}",
+                         icon='X', depress=True)
+        layout.separator(factor=0.5)
+        modifier = geonodes_utils.get_path_modifier(system)
+        mode = geonodes_utils.get_path_mode(modifier)
+        label = layout.row()
+        label.active = False
+        label.label(text="Path Mode")
+        row = layout.row(align=True)
+        row.scale_y = 1.3
+        for mode_id, text in (('EVEN', "Even"), ('RANDOM', "Random (Scatter)")):
+            op = row.operator("scatter.set_path_mode", text=text, depress=mode == mode_id)
+            op.mode = mode_id
+        row.operator("scatter.reset_path_settings", text="", icon_value=icon_utils.get_menu_icon_id("reset") or 0)
+        if modifier is None:
+            layout.label(text="Path modifier not found", icon='ERROR')
+            return
+        if mode == 'EVEN':
+            self._draw_path_even(layout, modifier)
+        else:
+            self._draw_path_random(layout, modifier)
+
+    @staticmethod
+    def _draw_segment_label(layout, text):
+        row = layout.row()
+        row.active = False
+        row.label(text=text)
+
+    @staticmethod
+    def _draw_path_sockets(layout, modifier, sockets, split=False):
+        col = layout.column(align=True)
+        col.use_property_split = split
+        col.use_property_decorate = False
+        for socket_name, text in sockets:
+            prop_ref = geonodes_utils.get_modifier_input_prop(modifier, socket_name)
+            if prop_ref is None:
+                col.label(text=f"{socket_name} socket not found")
+            else:
+                _draw_socket_row(col, modifier, socket_name, prop_ref, text)
+
+    def _draw_path_even(self, layout, modifier):
+        element = geonodes_utils.get_menu_socket_label(modifier, "Element") or "Stitch"
+        self._draw_path_sockets(layout, modifier, (("Element", None),), split=True)
+        if element == 'Stitch':
+            self._draw_segment_label(layout, "Type")
+            _draw_even_choices(layout, modifier, "Stitching Type", tuple(
+                (name, name, "stitch_" + name.lower())
+                for name in ("Straight", "Cross", "Double", "Feather")
+            ))
+        elif element == 'Bolt':
+            self._draw_segment_label(layout, "Type")
+            _draw_even_choices(layout, modifier, "Bolt Type", (
+                ("Hex", "Hex", "bolt_hex"),
+                ("Round", "Round", "bolt_round"),
+            ))
+        else:
+            self._draw_path_sockets(layout, modifier, (("Object", "Geometry"),), split=True)
+        self._draw_segment_label(layout, "Spacing")
+        self._draw_path_sockets(layout, modifier, (("Spacing", None),))
+        if element == 'Stitch':
+            stitch = geonodes_utils.get_menu_socket_label(modifier, "Stitching Type")
+            shape = [("Length", None), ("Radius", None)]
+            if stitch in _ROTATED_STITCHES:
+                shape.append(("Rotate", None))
+            if stitch in _OFFSET_STITCHES:
+                shape.append(("Distance", None))
+            shape.append(("Resolution", None))
+        elif element == 'Bolt':
+            bolt = geonodes_utils.get_menu_socket_label(modifier, "Bolt Type")
+            shape = [("Scale", None)]
+            if bolt == 'Round':
+                shape += [("Subdive", "Subdivision"), ("Height", None)]
+            else:
+                shape.append(("Vertices", None))
+        else:
+            shape = [("Scale Geometry", "Scale")]
+            if geonodes_utils.find_input_socket(modifier.node_group, "Rotate Geometry"):
+                shape.append(("Rotate Geometry", "Rotate"))
+        self._draw_segment_label(layout, "Shape")
+        self._draw_path_sockets(layout, modifier, shape)
+        if element == 'Bolt':
+            rings = bool(geonodes_utils.get_modifier_input_value(modifier, "Use Ring", False))
+            row = layout.row()
+            row.scale_y = 1.3
+            row.operator("scatter.toggle_path_rings", text="Use Rings", depress=rings)
+            if rings:
+                self._draw_path_sockets(layout, modifier, (("Scale Ring", None),))
+        self._draw_segment_label(layout, "Material")
+        self._draw_path_sockets(layout, modifier, (("Material", ""),))
+        if element == 'Stitch':
+            layout.operator("scatter.add_stitch_uv", text="Add UV Attribute", icon='ADD')
+
+    def _draw_path_random(self, layout, modifier):
+        self._draw_segment_label(layout, "Distribution")
+        self._draw_path_sockets(layout, modifier, (("Spacing", None), ("Radius", None)))
+        use_instances = bool(geonodes_utils.get_modifier_input_value(
+            modifier, geonodes_utils.USE_INSTANCES_SOCKET, False,
+        ))
+        layout.separator(factor=0.5)
+        row = layout.row()
+        row.scale_y = 1.4
+        row.operator(
+            "scatter.toggle_path_instances", text="Use Instances",
+            icon='OUTLINER_OB_GROUP_INSTANCE', depress=use_instances,
+        )
+        if use_instances:
+            layout.operator("scatter.open_library", text="Open Library", icon='COLLECTION_NEW')
+            source = geonodes_utils.get_menu_socket_label(modifier, "Menu") or "Object"
+            self._draw_path_sockets(
+                layout, modifier, (("Menu", "Source"), (source, None)), split=True,
+            )
+        self._draw_segment_label(layout, "Scale")
+        self._draw_path_sockets(layout, modifier, (("Scale Max", "Max"),))
+        self._draw_segment_label(layout, "Rotate")
+        rotation = layout.column()
+        rotation.enabled = geonodes_utils.find_modifier_by_node_group(
+            modifier.id_data, geonodes_utils.WIND_NODE_GROUP_NAME) is None
+        self._draw_path_sockets(rotation, modifier, (("Rotate Max", "Max"),))
+        self._draw_segment_label(layout, "Randomize")
+        self._draw_path_sockets(layout, modifier, ((geonodes_utils.PATH_SEED_SOCKET, "Seed"),))
+
     def draw_procedural_controls(self, layout, system):
         modifier = geonodes_utils.get_procedural_modifier(system)
         if modifier is None:
@@ -272,7 +441,7 @@ class SCATTER_PT_main(Panel):
         row.operator(
             "scatter.toggle_wind", text="Wind", icon='FORCE_WIND', depress=wind is not None,
         )
-        row.operator("scatter.reset_wind", text="", icon='LOOP_BACK')
+        row.operator("scatter.reset_wind", text="", icon_value=icon_utils.get_menu_icon_id("reset") or 0)
         row.operator("scatter.copy_wind", text="", icon='COPYDOWN')
         row.operator("scatter.paste_wind", text="", icon='PASTEDOWN')
         if not has_instances:
@@ -288,8 +457,7 @@ class SCATTER_PT_main(Panel):
         self._draw_socket_set(col, wind, geonodes_utils.WIND_SOCKETS)
         hint = layout.column(align=True)
         hint.active = False
-        hint.label(text="Random Rotation and Align Surface", icon='INFO')
-        hint.label(text="are off while the wind is on.", icon='BLANK1')
+        hint.label(text="Random Rotation is off while wind is on.", icon='INFO')
 
     def draw_effectors(self, layout, context, system):
         box = layout.box()

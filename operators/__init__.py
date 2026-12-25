@@ -5,6 +5,7 @@ from . import system_ops
 from . import effector_ops
 from . import animation_ops
 from . import brush_ops
+from . import path_ops
 from . import procedural_ops
 from . import manual_ops
 from . import library_ops
@@ -18,6 +19,7 @@ _modules = (
     effector_ops,
     animation_ops,
     brush_ops,
+    path_ops,
     procedural_ops,
     manual_ops,
     library_ops,

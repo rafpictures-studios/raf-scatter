@@ -43,8 +43,10 @@ class SCATTER_OT_toggle_procedural_instances(Operator):
 
     def execute(self, context):
         system = _get_active_system(context)
-        modifier = geonodes_utils.add_instances_modifier(system.curve_obj)
-        geonodes_utils.apply_instances_assignment(system)
+        modifier = geonodes_utils.enable_procedural_instances(system)
+        if modifier is None:
+            self.report({'WARNING'}, "Instances modifier not found")
+            return {'CANCELLED'}
         geonodes_utils.randomize_seed(modifier)
         return {'FINISHED'}
 

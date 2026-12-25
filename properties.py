@@ -3,14 +3,16 @@ import re
 
 import bpy
 from bpy.props import (
-    BoolProperty, CollectionProperty, EnumProperty, FloatVectorProperty,
+    BoolProperty, CollectionProperty, EnumProperty, FloatProperty, FloatVectorProperty,
     IntProperty, PointerProperty, StringProperty,
 )
 from bpy.app.handlers import persistent
 from bpy.types import PropertyGroup
 
 from .utils import brushes as brush_utils, geonodes as geonodes_utils, icons as icon_utils
-from .utils import colors as color_utils
+from .utils import mirror as mirror_utils
+from .utils import paths as path_utils
+from .utils import pen as pen_utils
 
 
 #----TYPE CONSTANTS----
@@ -35,7 +37,8 @@ EFFECTOR_ICON_NAMES = {
 PROCEDURAL_ONLY_EFFECTORS = {'MASK_BY_NORMAL', 'MASK_BY_ATTRIBUTE'}
 SYSTEM_AUTO_NAME_SUFFIX = "_scatter"
 _AUTO_SYSTEM_NAME_RE = re.compile(
-    r"^(?:(?:paintScatter|manualScatter|proceduralScatter)_\d{2,}|.+" + SYSTEM_AUTO_NAME_SUFFIX + r")(?:\.\d{3})?$"
+    r"^(?:(?:paintScatter|manualScatter|proceduralScatter|pathScatter)_\d{2,}|.+"
+    + SYSTEM_AUTO_NAME_SUFFIX + r")(?:\.\d{3})?$"
 )
 _NAME_NUMBER_SUFFIX_RE = re.compile(r"\.\d{3}$")
 VERTEX_MASK_GROUP_PREFIX = "wp_scatter"
@@ -144,6 +147,10 @@ def _on_active_brush_update(self, context):
     brush_utils.apply_active_brush(self)
     brush_utils.activate_scatter_tool(self.scatter_active_brush)
     brush_utils.select_all_curve_points(context)
+    for window in context.window_manager.windows:
+        for area in window.screen.areas:
+            if area.type == 'VIEW_3D':
+                area.tag_redraw()
 
 
 #----EFFECTOR CALLBACKS----
@@ -248,6 +255,13 @@ def _on_active_effector_index_update(self, context):
         effector.selected = index == self.active_effector_index
 
 
+def _on_active_path_index_update(self, context):
+    """Redraw the viewports so the path picked in the list is highlighted."""
+    for area in context.screen.areas if context.screen is not None else ():
+        if area.type == 'VIEW_3D':
+            area.tag_redraw()
+
+
 #----SYSTEM CALLBACKS----
 def _on_instances_object_update(self, context):
     """Mirror the procedural object picker onto the instances modifier."""
@@ -319,19 +333,15 @@ def _resubscribe_after_load(_dummy):
 
 
 @persistent
-def _relink_node_groups_after_load(_dummy):
+def _relink_node_groups_after_load(_dummy=None):
     """A file saved by another RAF Scatter install links its node_groups.blend; use this one.
-    Systems from before the colour tags get one."""
+    Path groups hide their inputs again."""
     geonodes_utils.relink_node_groups_library()
     for scene in bpy.data.scenes:
-        color_utils.assign_missing_colors(scene)
-
-
-def _color_open_file():
-    """The add-on was enabled with a file open: colour its systems once."""
-    for scene in bpy.data.scenes:
-        color_utils.assign_missing_colors(scene)
-    return None
+        for ground in scene.scatter_grounds:
+            for system in ground.scatter_systems:
+                geonodes_utils.split_legacy_procedural(system)
+                geonodes_utils.heal_path_modifier(system, geonodes_utils.get_path_modifier(system))
 
 
 def _sync_object_names(scene):
@@ -349,10 +359,22 @@ def _sync_object_names(scene):
 def _sync_curve_renames(scene, depsgraph):
     """Sync outside ground and curve renames and heal modifier socket keys."""
     _sync_object_names(scene)
+    tool_running = pen_utils.get_running_tool() is not None
     for ground in scene.scatter_grounds:
         for system in ground.scatter_systems:
             geonodes_utils.resync_effector_modifier_links(system)
             geonodes_utils.ensure_system_modifier_defaults(system)
+            if system.system_type == 'PATH' and not tool_running:
+                path_utils.sync_path_items(system)
+            if system.system_type == 'PATH':
+                mirror_utils.sync_system(system)
+
+
+def _on_path_overlay_update(self, context):
+    pen_utils.mark_paths_dirty()
+    for area in context.screen.areas if context.screen is not None else ():
+        if area.type == 'VIEW_3D':
+            area.tag_redraw()
 
 
 #----GROUND CALLBACKS----
@@ -405,13 +427,48 @@ class SCATTER_EffectorItem(PropertyGroup):
     )
 
 
+def _on_path_mirror_update(self, context):
+    """Update the owning path system after a mirror setting changes."""
+    scene = self.id_data
+    for ground in getattr(scene, "scatter_grounds", ()):
+        for system in ground.scatter_systems:
+            if system.as_pointer() == self.as_pointer() or any(path.as_pointer() == self.as_pointer() for path in system.paths):
+                mirror_utils.sync_system(system)
+                pen_utils.mark_paths_dirty()
+    _on_path_overlay_update(self, context)
+
+
+class SCATTER_PathItem(PropertyGroup):
+    name: StringProperty(name="Path name", default="Path")
+    hidden: BoolProperty(name="Hidden", default=False)
+    data: StringProperty(name="Path data", default="", options={'HIDDEN'})
+    mirror_axes: IntProperty(name="Mirror Axes", default=0, min=0, max=7, update=_on_path_mirror_update)
+    mirror_enabled: BoolProperty(name="Mirror", default=False, update=_on_path_mirror_update)
+    mirror_axis: EnumProperty(name="Mirror Axis", items=(
+        ('X', "X", "Reflect across the local ground X plane"),
+        ('Y', "Y", "Reflect across the local ground Y plane"),
+        ('Z', "Z", "Reflect across the local ground Z plane"),
+    ), default='X', update=_on_path_mirror_update)
+    mirror_offset: FloatProperty(name="Mirror Offset", default=0.0, subtype='DISTANCE',
+                                 update=_on_path_mirror_update)
+
+
 class SCATTER_SystemItem(PropertyGroup):
+    mirror_axes: IntProperty(name="Mirror Axes", default=0, min=0, max=7, update=_on_path_mirror_update)
+    mirror_enabled: BoolProperty(name="Mirror", default=False, update=_on_path_mirror_update)
+    mirror_axis: EnumProperty(name="Mirror Axis", items=(
+        ('X', "X", "Local ground X plane"), ('Y', "Y", "Local ground Y plane"),
+        ('Z', "Z", "Local ground Z plane"),
+    ), default='X', update=_on_path_mirror_update)
+    mirror_offset: FloatProperty(name="Offset", default=0.0, subtype='DISTANCE', update=_on_path_mirror_update)
+
     name: StringProperty(name="System name", default="ScatterSystem", update=_on_system_name_update)
     system_type: EnumProperty(
         name="Type",
         items=[
             ('MANUAL', "Paint", "Points painted by hand via curve sculpting"),
             ('PROCEDURAL', "Procedural", "Points generated automatically (distribute on faces)"),
+            ('PATH', "Path", "Points scattered along curves drawn on the ground"),
         ],
         default='MANUAL',
     )
@@ -435,15 +492,13 @@ class SCATTER_SystemItem(PropertyGroup):
         update=_on_manual_instances_collection_update,
     )
     manual_instances_mode: IntProperty(name="Instances mode", default=0, min=0, max=1)
-    color: FloatVectorProperty(
-        name="Color", description="Colour tag of the system in the list",
-        subtype='COLOR_GAMMA', size=3, min=0.0, max=1.0, default=(0.5, 0.5, 0.5),
-    )
-    has_color: BoolProperty(options={'HIDDEN'})
+    path_saved_values: StringProperty(options={'HIDDEN'})
     wind_saved_rotation: FloatVectorProperty(name="Random Rotation before wind", size=3)
-    wind_saved_align: BoolProperty(name="Align Surface before wind")
+    wind_saved_path_rotation: StringProperty(default="{}")
     effectors: CollectionProperty(type=SCATTER_EffectorItem)
     active_effector_index: IntProperty(default=0, update=_on_active_effector_index_update)
+    paths: CollectionProperty(type=SCATTER_PathItem)
+    active_path_index: IntProperty(default=0, update=_on_active_path_index_update)
 
 
 class SCATTER_GroundItem(PropertyGroup):
@@ -457,6 +512,7 @@ class SCATTER_GroundItem(PropertyGroup):
 #----REGISTRATION----
 classes = (
     SCATTER_EffectorItem,
+    SCATTER_PathItem,
     SCATTER_SystemItem,
     SCATTER_GroundItem,
 )
@@ -485,24 +541,34 @@ def register():
     bpy.types.Scene.scatter_paint_curve_obj = PointerProperty(
         name="Painting curve object", type=bpy.types.Object,
     )
+    bpy.types.Scene.scatter_path_overlay = BoolProperty(
+        name="Path Overlay", default=True, update=_on_path_overlay_update,
+        description="Draw the paths of the selected path system in the viewport",
+    )
+    bpy.types.Scene.scatter_path_backface = BoolProperty(
+        name="Show Behind Surface", default=False, update=_on_path_overlay_update,
+        description="Also draw the parts of the paths hidden behind the ground",
+    )
     bpy.app.handlers.depsgraph_update_post.append(_sync_curve_renames)
+    bpy.app.timers.register(_relink_node_groups_after_load, first_interval=0.0)
     bpy.app.handlers.load_post.append(_relink_node_groups_after_load)
     bpy.app.handlers.load_post.append(_resubscribe_after_load)
     _subscribe_object_renames()
-    bpy.app.timers.register(_color_open_file, first_interval=0.0)
 
 
 def unregister():
     """Unregister property classes and remove scene properties."""
-    if bpy.app.timers.is_registered(_color_open_file):
-        bpy.app.timers.unregister(_color_open_file)
     bpy.msgbus.clear_by_owner(_RENAME_OWNER)
     if _resubscribe_after_load in bpy.app.handlers.load_post:
         bpy.app.handlers.load_post.remove(_resubscribe_after_load)
+    if bpy.app.timers.is_registered(_relink_node_groups_after_load):
+        bpy.app.timers.unregister(_relink_node_groups_after_load)
     if _relink_node_groups_after_load in bpy.app.handlers.load_post:
         bpy.app.handlers.load_post.remove(_relink_node_groups_after_load)
     if _sync_curve_renames in bpy.app.handlers.depsgraph_update_post:
         bpy.app.handlers.depsgraph_update_post.remove(_sync_curve_renames)
+    del bpy.types.Scene.scatter_path_backface
+    del bpy.types.Scene.scatter_path_overlay
     del bpy.types.Scene.scatter_paint_curve_obj
     del bpy.types.Scene.scatter_paint_ui_saved
     del bpy.types.Scene.scatter_wind_clipboard

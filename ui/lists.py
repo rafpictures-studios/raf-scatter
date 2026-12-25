@@ -1,6 +1,7 @@
-"""UI lists for scatter systems and effectors."""
+"""UI lists for scatter systems, effectors and biomes."""
 from bpy.types import UIList
 
+from ..operators.system_ops import SYSTEM_TYPE_ICONS
 from ..preferences import get_addon_prefs, is_biome_in_group
 from ..properties import EFFECTOR_ICON_NAMES, EFFECTOR_TYPE_ICONS
 from ..utils import geonodes as geonodes_utils
@@ -8,24 +9,17 @@ from ..utils import icons as icon_utils
 
 
 _NAME_SPLIT_FACTOR = 0.7
-_COLOR_SWATCH_UNITS = 0.9
 
 
 class SCATTER_UL_systems(UIList):
     def draw_item(self, context, layout, data, item, icon, active_data, active_propname, index):
         row = layout.row(align=True)
-        if item.has_color:
-            swatch = row.row()
-            swatch.ui_units_x = _COLOR_SWATCH_UNITS
-            swatch.prop(item, "color", text="")
-            row.prop(item, "name", text="", emboss=False)
+        menu_icon = icon_utils.get_menu_icon_id(item.system_type.lower())
+        if menu_icon:
+            row.prop(item, "name", text="", icon_value=menu_icon, emboss=False)
         else:
-            menu_icon = icon_utils.get_menu_icon_id(item.system_type.lower())
-            if menu_icon:
-                row.prop(item, "name", text="", icon_value=menu_icon, emboss=False)
-            else:
-                icon_name = 'BRUSH_DATA' if item.system_type == 'MANUAL' else 'MOD_PARTICLES'
-                row.prop(item, "name", text="", icon=icon_name, emboss=False)
+            icon_name = SYSTEM_TYPE_ICONS.get(item.system_type, 'MOD_PARTICLES')
+            row.prop(item, "name", text="", icon=icon_name, emboss=False)
         if item.curve_obj is None:
             return
         vis = row.row(align=True)

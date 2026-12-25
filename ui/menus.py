@@ -1,5 +1,7 @@
 """Popup and pie menus for the scatter panel."""
+import bmesh
 import bpy
+
 from bpy.types import Menu
 
 from ..operators.system_ops import SYSTEM_TYPE_ITEMS
@@ -54,6 +56,13 @@ class SCATTER_MT_add_system_type(Menu):
             else:
                 op = layout.operator("scatter.add_system", text=name, icon=builtin_icon)
             op.system_type = identifier
+            if (identifier == 'PATH' and bpy.ops.scatter.path_from_selected_edges.poll()
+                    and any(edge.select and not edge.hide
+                            for edge in bmesh.from_edit_mesh(context.edit_object.data).edges)):
+                row = layout.row()
+                row.operator_context = 'INVOKE_REGION_WIN'
+                row.operator("scatter.path_from_selected_edges",
+                             text="    · Path (from selected edge)")
 
 
 class SCATTER_MT_add_effector(Menu):
@@ -101,7 +110,28 @@ class SCATTER_MT_brush_pie(Menu):
         pie.operator("scatter.stop_manual_paint", text="Exit", icon='X')
 
 
+class SCATTER_MT_path_pie(Menu):
+    bl_idname = "SCATTER_MT_path_pie"
+    bl_label = "Path Tools"
+
+    def draw(self, context):
+        pie = self.layout.menu_pie()
+        pie.operator_context = 'INVOKE_REGION_WIN'
+        for operator, label, icon in (
+            ("path_pen", "Pen", "pen_toolbar"),
+            ("path_draw", "Draw", "draw_toolbar"),
+            ("exit_path_tool", "Exit", None),
+            ("path_tweak", "Tweak", "hand_toolbar"),
+        ):
+            if icon is None:
+                pie.operator("scatter." + operator, text=label, icon='X')
+            else:
+                pie.operator("scatter." + operator, text=label,
+                             icon_value=icon_utils.get_menu_icon_id(icon) or 0)
+
+
 classes = (
+    SCATTER_MT_path_pie,
     SCATTER_MT_grounds,
     SCATTER_MT_add_system_type,
     SCATTER_MT_add_effector,

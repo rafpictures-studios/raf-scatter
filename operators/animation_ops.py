@@ -30,8 +30,8 @@ class SCATTER_OT_toggle_wind(Operator):
     bl_idname = "scatter.toggle_wind"
     bl_label = "Wind"
     bl_description = (
-        "Animate the instances with wind. While it is on, Random Rotation is 0 and Align Surface "
-        "is off; turning it off gives them their values back"
+        "Animate instances with wind. Random rotation is locked while wind is on; "
+        "turning it off restores the previous rotation"
     )
     bl_options = {'REGISTER', 'UNDO'}
 

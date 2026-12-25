@@ -1,21 +1,25 @@
 """Operators for scatter system creation and management."""
 import bpy
+
 from bpy.props import BoolProperty, EnumProperty, IntProperty, StringProperty
 from bpy.types import Operator
 
 from . import brush_ops
-from ..utils import colors as color_utils
 from ..utils import geonodes as geonodes_utils
 
 
 SYSTEM_TYPE_ITEMS = (
     ('MANUAL', "Paint", "Paint points by hand using curve brushes", 'BRUSH_DATA', 0),
     ('PROCEDURAL', "Procedural", "Auto-distribute points on faces", 'MOD_PARTICLES', 1),
+    ('PATH', "Path", "Scatter points along curves drawn on the ground", 'CURVE_BEZCURVE', 2),
 )
+SYSTEM_TYPE_ICONS = {identifier: icon for identifier, _, _, icon, _ in SYSTEM_TYPE_ITEMS}
 _SYSTEM_TYPE_NAME_PREFIX = {
     'MANUAL': "paintScatter",
     'PROCEDURAL': "proceduralScatter",
+    'PATH': "pathScatter",
 }
+_RANDOM_SEED_SYSTEM_TYPES = {'PROCEDURAL'}
 
 
 #----SYSTEM HELPERS----
@@ -91,7 +95,11 @@ def remove_system_curve(context, curve_obj):
             pass
     curves_data = curve_obj.data
     bpy.data.objects.remove(curve_obj, do_unlink=True)
-    if curves_data is not None and curves_data.users == 0:
+    if curves_data is None or curves_data.users > 0:
+        return
+    if isinstance(curves_data, bpy.types.Curve):
+        bpy.data.curves.remove(curves_data)
+    else:
         bpy.data.hair_curves.remove(curves_data)
 
 
@@ -109,6 +117,20 @@ def _move_to_ground_collections(curve_obj, ground_obj):
             collection.objects.unlink(curve_obj)
 
 
+def _add_path_curve(context, target):
+    """Add an empty 3D Bezier curve parented to the ground, without moving it, and select it."""
+    curve_data = bpy.data.curves.new(_SYSTEM_TYPE_NAME_PREFIX['PATH'], type='CURVE')
+    curve_data.dimensions = '3D'
+    curve_obj = bpy.data.objects.new(curve_data.name, curve_data)
+    (context.collection or context.scene.collection).objects.link(curve_obj)
+    curve_obj.parent = target
+    curve_obj.matrix_parent_inverse = target.matrix_world.inverted()
+    target.select_set(False)
+    curve_obj.select_set(True)
+    context.view_layer.objects.active = curve_obj
+    return curve_obj
+
+
 def create_system(context, ground, system_type, name=None):
     """Add a scatter system with its curve and points stage at the top of the ground list."""
     target = ground.target_object
@@ -119,8 +141,11 @@ def create_system(context, ground, system_type, name=None):
     context.view_layer.objects.active = target
     if system_type == 'MANUAL':
         _ensure_target_uv(target)
-    bpy.ops.object.curves_empty_hair_add()
-    curve_obj = context.active_object
+    if system_type == 'PATH':
+        curve_obj = _add_path_curve(context, target)
+    else:
+        bpy.ops.object.curves_empty_hair_add()
+        curve_obj = context.active_object
     _move_to_ground_collections(curve_obj, target)
     curve_obj.name = name or _generate_system_name(ground, system_type)
     warning = None
@@ -129,14 +154,13 @@ def create_system(context, ground, system_type, name=None):
     except RuntimeError as e:
         warning = str(e)
     else:
-        if system_type == 'PROCEDURAL':
+        if system_type in _RANDOM_SEED_SYSTEM_TYPES:
             geonodes_utils.randomize_seed(modifier)
     item = ground.scatter_systems.add()
     item.system_type = system_type
     item.target_ground = target
     item.curve_obj = curve_obj
     item.name = curve_obj.name
-    color_utils.assign_system_color(ground, item)
     ground.scatter_systems.move(len(ground.scatter_systems) - 1, 0)
     ground.active_scatter_system_index = 0
     return ground.scatter_systems[0], warning
@@ -158,6 +182,9 @@ class SCATTER_OT_add_system(Operator):
     def execute(self, context):
         ground = _get_active_ground(context)
         _system, warning = create_system(context, ground, self.system_type)
+        if _system is None:
+            self.report({'WARNING'}, warning)
+            return {'CANCELLED'}
         if warning:
             self.report({'WARNING'}, warning)
         _tag_redraw_viewport(context)
@@ -220,8 +247,17 @@ class SCATTER_OT_duplicate_system(Operator):
         new_system.manual_instances_collection = system.manual_instances_collection
         new_system.manual_instances_mode = system.manual_instances_mode
         new_system.wind_saved_rotation = system.wind_saved_rotation
-        new_system.wind_saved_align = system.wind_saved_align
-        color_utils.assign_system_color(ground, new_system)
+        for path in system.paths:
+            new_path = new_system.paths.add()
+            new_path.name = path.name
+            new_path.hidden = path.hidden
+            new_path.data = path.data
+            new_path.mirror_axis = path.mirror_axis
+            new_path.mirror_axes = path.mirror_axes
+            new_path.mirror_offset = path.mirror_offset
+            new_path.mirror_enabled = path.mirror_enabled
+        new_system.active_path_index = system.active_path_index
+        new_system.path_saved_values = system.path_saved_values
         for effector in system.effectors:
             new_effector = new_system.effectors.add()
             new_effector.effector_type = effector.effector_type

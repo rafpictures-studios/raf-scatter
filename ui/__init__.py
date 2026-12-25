@@ -3,12 +3,14 @@ import bpy
 from . import lists
 from . import menus
 from . import panels
+from . import path_gizmos
 from . import toolbar
 
 _modules = (
     lists,
     menus,
     panels,
+    path_gizmos,
     toolbar,
 )
 
