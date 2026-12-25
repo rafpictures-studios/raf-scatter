@@ -2271,17 +2271,19 @@ class SCATTER_OT_add_stitch_uv(Operator):
 class SCATTER_OT_toggle_path_instances(Operator):
     bl_idname = "scatter.toggle_path_instances"
     bl_label = "Use Instances"
-    bl_description = (
-        "Scatter the chosen object or collection; while off, wire cubes preview "
-        "the scale and rotation"
-    )
+    bl_description = "Enable object or collection instances on the path"
     bl_options = {'REGISTER', 'UNDO'}
 
     @classmethod
     def poll(cls, context):
         system = _get_active_path_system(context)
         modifier = geonodes_utils.get_path_modifier(system)
-        return geonodes_utils.get_path_mode(modifier) == 'RANDOM'
+        return (
+            geonodes_utils.get_path_mode(modifier) == 'RANDOM'
+            and not geonodes_utils.get_modifier_input_value(
+                modifier, geonodes_utils.USE_INSTANCES_SOCKET, False,
+            )
+        )
 
     def execute(self, context):
         if not geonodes_utils.toggle_path_instances(_get_active_path_system(context)):

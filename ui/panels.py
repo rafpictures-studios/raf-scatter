@@ -347,20 +347,22 @@ class SCATTER_PT_main(Panel):
             modifier, geonodes_utils.USE_INSTANCES_SOCKET, False,
         ))
         layout.separator(factor=0.5)
-        row = layout.row()
+        row = layout.row(align=True)
         row.scale_y = 1.4
-        row.operator(
-            "scatter.toggle_path_instances", text="Use Instances",
-            icon='OUTLINER_OB_GROUP_INSTANCE', depress=use_instances,
-        )
         if use_instances:
-            layout.operator("scatter.open_library", text="Open Library", icon='COLLECTION_NEW')
+            row.operator("scatter.open_library", text="Open Library", icon='COLLECTION_NEW')
+            row.operator("scatter.open_preferences", text="", icon='PREFERENCES')
             source = geonodes_utils.get_menu_socket_label(modifier, "Menu") or "Object"
             self._draw_path_sockets(
                 layout, modifier, (("Menu", "Source"), (source, None)), split=True,
             )
+        else:
+            row.operator(
+                "scatter.toggle_path_instances", text="Use Instances",
+                icon='OUTLINER_OB_GROUP_INSTANCE',
+            )
         self._draw_segment_label(layout, "Scale")
-        self._draw_path_sockets(layout, modifier, (("Scale Max", "Max"),))
+        self._draw_path_sockets(layout, modifier, (("Scale Min", "Min"), ("Scale Max", "Max")))
         self._draw_segment_label(layout, "Rotate")
         rotation = layout.column()
         rotation.enabled = geonodes_utils.find_modifier_by_node_group(

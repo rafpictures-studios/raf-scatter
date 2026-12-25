@@ -1024,24 +1024,29 @@ def reset_path_settings(system):
     disable_wind(system)
     curve_obj = system.curve_obj
     index = curve_obj.modifiers.find(old.name)
+    instance_inputs = {}
+    if mode == 'RANDOM' and get_modifier_input_value(old, USE_INSTANCES_SOCKET, False):
+        instance_inputs = {
+            name: get_modifier_input_value(old, name)
+            for name in (USE_INSTANCES_SOCKET, "Menu", "Object", "Collection")
+        }
     curve_obj.modifiers.remove(old)
     saved = _load_path_values(system)
     saved.pop(mode, None)
     system.path_saved_values = json.dumps(saved)
     modifier = _new_path_modifier(system, mode, index)
+    for name, value in instance_inputs.items():
+        set_modifier_input_value(modifier, name, value)
     heal_path_modifier(system, modifier)
     return modifier
 
 
 def toggle_path_instances(system):
-    """Toggle instances on a Random path."""
+    """Enable instances on a Random path."""
     modifier = get_path_modifier(system)
-    if get_path_mode(modifier) != 'RANDOM':
+    if get_path_mode(modifier) != 'RANDOM' or get_modifier_input_value(modifier, USE_INSTANCES_SOCKET, False):
         return False
-    value = bool(get_modifier_input_value(modifier, USE_INSTANCES_SOCKET, False))
-    if value:
-        disable_wind(system)
-    if not set_modifier_input_value(modifier, USE_INSTANCES_SOCKET, not value):
+    if not set_modifier_input_value(modifier, USE_INSTANCES_SOCKET, True):
         return False
     heal_path_modifier(system, modifier)
     return True
